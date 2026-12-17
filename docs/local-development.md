@@ -8,6 +8,23 @@
 
 런타임·기동 명령·포트·상태 확인 경로는 실행 골격을 확정할 때 추가합니다.
 
+## DB (로컬)
+
+같은 코드를 은행마다 하나씩 띄운다. 은행은 프로필로 고른다: `bank-a`(은행 A, 코드 901, `mockbank_a_db`) · `bank-b`(은행 B, 코드 902, `mockbank_b_db`). 은행 코드는 설정값 `bank.code`다.
+
+표는 Flyway가 만든다. 서비스가 켜질 때 `src/main/resources/db/migration`의 파일(두 은행이 같이 쓰는 표, V1)을 그 은행 스키마에 올린다.
+
+1. infrastructure 저장소 `local` 폴더에서 `docker compose up -d mariadb-bank`로 모의 은행 DB를 띄운다. 새로 만든 빈 DB면 그대로 다음으로 간다. 옛 DDL이 만든 표가 남아 있거나(표는 있는데 `flyway_schema_history`가 없다) DB 계정이 바뀌었을 때만 그 폴더 README의 "표가 바뀌었을 때" 절 순서로 은행 DB 볼륨을 다시 만든다.
+2. 은행마다 프로필을 둘 주고 실행한다. `local`만 주면 스키마를 몰라 뜨지 않는다. 비밀번호는 팀 기본값 `local`이라 주지 않아도 된다. infrastructure `local/.env`에서 `LOCAL_DB_PASSWORD`를 바꿨을 때만 같은 값을 환경 변수로 준다. 은행 프로필은 한 실행에 하나만 준다(둘을 주면 뒤의 것이 이긴다). 기본 포트 8080은 gateway가 쓰므로 두 은행 모두 포트를 따로 준다.
+   - 은행 A: Active profiles `local,bank-a`, Environment variables `SERVER_PORT=<포트>`
+   - 은행 B: Active profiles `local,bank-b`, Environment variables `SERVER_PORT=<다른 포트>`
+   - 명령줄: `.\gradlew.bat bootRun --args='--spring.profiles.active=local,bank-a --server.port=<포트>'`
+   - DB 포트를 바꿨다면 `LOCAL_BANK_DB_PORT`도 준다.
+3. 처음 켜면 로그에 `Successfully applied 1 migration`이 나온다. 표는 `bank_a_mig`(`bank_b_mig`) 계정이 만들고, 서비스는 `bank_a_app`(`bank_b_app`) 계정으로 붙는다. 원장은 넣기만 할 수 있다.
+
+- Compose 없이 띄우려면 테스트 쪽 `TestBankServiceApplication`을 실행한다(명령줄 `.\gradlew.bat bootTestRun`).
+- migration 파일은 DB 담당이 원본 스키마에서 만든다. develop에 들어간 파일은 고치지 않는다(이미 올린 DB가 체크섬이 달라 뜨지 않는다). 표를 바꿔야 하면 DB 담당에게 요청하고, 바뀐 부분은 새 번호 파일로 더한다.
+
 ## 환경 변수와 배포
 
 로컬 연동은 서비스 설정 또는 팀 Compose 설정에서 주입합니다. 컨테이너와 배포 설정은 운영 문서에서 합의한 방식으로 관리합니다. 비밀값은 실행 환경에서 주입하고 저장소에는 필요한 이름만 기록합니다.

@@ -1,3 +1,10 @@
+# 같은 코드를 은행마다 하나씩 띄운다. 은행은 프로필 bank-a(901) · bank-b(902)로 고른다
 spring:
   application:
     name: bank-service
+  datasource:
+    hikari:
+      # DB 기본값(CURRENT_TIMESTAMP · ON UPDATE)으로 채워지는 시각 열도 UTC로 들어가게 세션 시간대를 맞춘다
+      connection-init-sql: SET time_zone = '+00:00'
+  jpa:
+    open-in-view: false

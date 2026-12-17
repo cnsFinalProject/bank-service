@@ -1,0 +1,11 @@
+# 로컬: infrastructure/local Compose의 모의 은행 MariaDB에 붙는다. bank-a 또는 bank-b 프로필과 같이 켠다(예: local,bank-a)
+# 비밀번호는 팀 기본값 local. 그 폴더 .env에서 LOCAL_DB_PASSWORD를 바꿨으면 같은 값을 실행 환경 변수로 준다
+spring:
+  datasource:
+    url: jdbc:mariadb://localhost:${LOCAL_BANK_DB_PORT:3326}/${bank.schema}
+    username: ${bank.db-account}_app
+    password: ${LOCAL_DB_PASSWORD:local}
+  flyway:
+    # 표를 만들고 고치는 건 Flyway 전용 계정만 한다. 서비스 계정은 데이터만 읽고 쓴다
+    user: ${bank.db-account}_mig
+    password: ${LOCAL_DB_PASSWORD:local}
