@@ -1,0 +1,6 @@
+# 모의 은행 B로 띄운다. 은행 코드 · 스키마 · DB 계정 이름을 정한다
+bank:
+  code: "902"
+  schema: mockbank_b_db
+  # DB 계정 이름 앞부분. 서비스는 bank_b_app, Flyway는 bank_b_mig
+  db-account: bank_b
