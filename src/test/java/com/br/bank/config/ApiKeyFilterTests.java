@@ -65,7 +65,7 @@ class ApiKeyFilterTests {
 	@Test
 	@DisplayName("상태 확인 주소는 키 없이 통과한다")
 	void 상태_확인은_키_없이_통과() throws Exception {
-		for (String uri : new String[] {"/actuator/health", "/actuator/health/liveness"}) {
+		for (String uri : new String[] {"/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness"}) {
 			MockFilterChain chain = new MockFilterChain();
 			MockHttpServletResponse response = run(filter, request(uri, null), chain);
 
@@ -81,6 +81,18 @@ class ApiKeyFilterTests {
 		MockHttpServletResponse response = run(filter, request("/actuator/healthx", null), chain);
 
 		assertThat(response.getStatus()).isEqualTo(401);
+	}
+
+	@Test
+	@DisplayName("상태 확인 주소 뒤에 ../ 나 다른 경로를 붙이면 키 없이 401이다")
+	void 상태_확인_뒤_경로는_키가_필요() throws Exception {
+		for (String uri : new String[] {"/actuator/health/../accounts", "/actuator/health/%2e%2e/accounts", "/actuator/health/other"}) {
+			MockFilterChain chain = new MockFilterChain();
+			MockHttpServletResponse response = run(filter, request(uri, null), chain);
+
+			assertThat(response.getStatus()).as(uri).isEqualTo(401);
+			assertThat(chain.getRequest()).as(uri).isNull();
+		}
 	}
 
 	@Test

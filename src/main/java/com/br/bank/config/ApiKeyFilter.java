@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -24,7 +25,9 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 
 	static final String HEADER = "X-API-Key";
 
-	private static final String HEALTH = "/actuator/health";
+	// 키 없이 받는 상태 확인 주소. 앞부분 비교는 ../ 같은 주소로 키 검사를 건너뛸 수 있어 정확히 같은 주소만 둔다
+	private static final Set<String> HEALTH = Set.of(
+			"/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness");
 
 	// 설정된 키의 해시. 키가 비어 있으면 null(모두 거절)
 	private final byte[] expectedHash;
@@ -41,8 +44,7 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 	// 상태 확인은 키 없이 받는다(컨테이너 상태 점검용)
 	@Override
 	protected boolean shouldNotFilter(HttpServletRequest request) {
-		String uri = request.getRequestURI();
-		return uri.equals(HEALTH) || uri.startsWith(HEALTH + "/");
+		return HEALTH.contains(request.getRequestURI());
 	}
 
 	@Override
