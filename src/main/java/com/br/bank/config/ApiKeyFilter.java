@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 // 호출자 확인: 모의 오픈뱅킹만 은행을 부를 수 있게 X-API-Key를 본다(계획 1-1 ⑤)
-// 키가 없거나 틀리면 컨트롤러에 닿기 전에 401로 끝나서 아무것도 저장되지 않는다. 설정된 키가 비어 있으면 모든 요청을 거절한다
+// 키가 없거나 틀리면 컨트롤러에 닿기 전에 401로 끝나서 아무것도 저장되지 않는다. 설정된 키가 비어 있으면 상태 확인 주소(/actuator/health · liveness · readiness)는 빼고 모든 요청을 거절한다
 // 키 값은 로그 · 응답에 남기지 않는다. 설정에는 SHA-256 해시만 들고 있고, 비교도 해시끼리 상수 시간으로 한다
 // TODO(결정필요): 배포 환경에서 키를 Secrets Manager에서 받는 방법(인프라와 정함). 지금은 환경 변수 MOCK_BANK_API_KEY
 // TODO(결정필요): 401 응답 본문 모양. 지금은 본문 없이 상태 코드만 준다
@@ -29,12 +29,12 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 	private static final Set<String> HEALTH = Set.of(
 			"/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness");
 
-	// 설정된 키의 해시. 키가 비어 있으면 null(모두 거절)
+	// 설정된 키의 해시. 키가 비어 있으면 null(상태 확인 주소 빼고 모두 거절)
 	private final byte[] expectedHash;
 
 	public ApiKeyFilter(@Value("${bank.api-key:}") String apiKey) {
 		if (apiKey == null || apiKey.isBlank()) {
-			log.warn("X-API-Key 설정이 비어 있어 모든 요청을 거절한다");
+			log.warn("X-API-Key 설정이 비어 있어 상태 확인 주소(/actuator/health · liveness · readiness)는 빼고 모든 요청을 거절한다");
 			this.expectedHash = null;
 		} else {
 			this.expectedHash = sha256(apiKey);

@@ -49,7 +49,7 @@ class ApiKeyFilterTests {
 	}
 
 	@Test
-	@DisplayName("설정된 키가 비어 있으면 빈 키 헤더를 포함해 모든 요청을 거절한다")
+	@DisplayName("설정된 키가 비어 있으면 상태 확인 주소를 빼고 모든 요청을 거절한다")
 	void 설정_키가_비면_모두_거절() throws Exception {
 		ApiKeyFilter blank = new ApiKeyFilter("");
 

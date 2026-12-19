@@ -42,7 +42,7 @@ class RepositoryMappingTests {
 	void 계좌_매핑() {
 		jdbc.update("insert into tb_bacnt_m (bacnt_no, bacnt_type_cd, cust_id, dpstr_nm, blnc) values ('901-000-000001', 'CUSTOMER', 'TESTCUST', '테스트', 1000)");
 
-		Account account = accounts.findAll().getFirst();
+		Account account = accounts.findByAccountNum("901-000-000001").orElseThrow();
 
 		assertThat(account.getId()).isNotNull();
 		assertThat(account.getAccountNum()).isEqualTo("901-000-000001");
@@ -60,7 +60,7 @@ class RepositoryMappingTests {
 	void 내부_계좌_매핑() {
 		jdbc.update("insert into tb_bacnt_m (bacnt_no, bacnt_type_cd, dpstr_nm, blnc) values ('INTERNAL_EXTERNAL_IN', 'EXTERNAL_IN', '테스트 외부입금', -1000)");
 
-		Account account = accounts.findAll().getFirst();
+		Account account = accounts.findByAccountNum("INTERNAL_EXTERNAL_IN").orElseThrow();
 
 		assertThat(account.getType()).isEqualTo(AccountType.EXTERNAL_IN);
 		assertThat(account.getCustomerId()).isNull();
@@ -93,7 +93,7 @@ class RepositoryMappingTests {
 		jdbc.update("insert into tb_gnlgr_artcl_t (bank_dlng_id, bacnt_sn, amt, aftr_blnc, artcl_type_cd) values (?, ?, -1000, -1000, 'OPENING')", id, external);
 		jdbc.update("insert into tb_gnlgr_artcl_t (bank_dlng_id, bacnt_sn, amt, aftr_blnc, artcl_type_cd, memo_cn) values (?, ?, 1000, 1000, 'OPENING', '테스트 적요')", id, customer);
 
-		var entries = ledger.findAll();
+		var entries = ledger.findByBankTranId(id);
 
 		assertThat(entries).hasSize(2)
 				.allSatisfy(e -> {
