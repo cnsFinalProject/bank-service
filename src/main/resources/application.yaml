@@ -12,3 +12,15 @@ spring:
 bank:
   # 모의 오픈뱅킹 → 은행 호출 키(X-API-Key). 비어 있으면 상태 확인 주소(/actuator/health · liveness · readiness)는 빼고 모든 요청을 거절한다. 값은 실행 환경에서만 준다
   api-key: ${MOCK_BANK_API_KEY:}
+  # 시드(local · dev 프로필에서만 쓴다). 계좌 표가 비어 있는데 이름이 비면 서버 시작을 멈춘다
+  seed:
+    # 사람 1~8번 이름(예금주). 실명이라 저장소에 쓰지 않는다
+    names:
+      - ${SEED_NAME_01:}
+      - ${SEED_NAME_02:}
+      - ${SEED_NAME_03:}
+      - ${SEED_NAME_04:}
+      - ${SEED_NAME_05:}
+      - ${SEED_NAME_06:}
+      - ${SEED_NAME_07:}
+      - ${SEED_NAME_08:}
