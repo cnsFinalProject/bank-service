@@ -61,8 +61,10 @@ public class SeedService implements ApplicationRunner {
 
 		long total = 0;
 		for (int n = 1; n <= PEOPLE; n++) {
+			// 환경 변수 앞뒤에 줄바꿈 · 공백이 섞여도 본인인증 이름과 글자 그대로 맞게 한다
+			String name = seed.names().get(n - 1).strip();
 			insertAccount(accountNum(bankCode, n), AccountType.CUSTOMER, String.format(Locale.ROOT, "C%04d", n),
-					seed.names().get(n - 1), balance(bankCode, n), status(bankCode, n));
+					name, balance(bankCode, n), status(bankCode, n));
 			total += balance(bankCode, n);
 		}
 		insertAccount(UNSETTLED, AccountType.UNSETTLED, null, "(미결제)", 0, AccountStatus.ACTIVE);

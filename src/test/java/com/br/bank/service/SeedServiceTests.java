@@ -2,7 +2,11 @@ package com.br.bank.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +54,20 @@ class SeedServiceTests {
 				.hasMessageContaining("SEED_NAME_08")
 				.hasMessageNotContaining("SEED_NAME_01");
 		verifyNoInteractions(jdbc);
+	}
+
+	@Test
+	@DisplayName("이름 앞뒤에 공백 · 줄바꿈이 섞여도 떼고 예금주로 저장한다")
+	void 이름_앞뒤_공백은_떼고_저장() {
+		when(accounts.count()).thenReturn(0L);
+		List<String> names = SeedServiceIntegrationTests.NAMES.stream().map(name -> " " + name + " \n").toList();
+
+		service(names).run(null);
+
+		for (int n = 1; n <= 8; n++) {
+			verify(jdbc).update(contains("tb_bacnt_m"), eq(SeedService.accountNum("901", n)), any(), any(),
+					eq(SeedServiceIntegrationTests.NAMES.get(n - 1)), any(), any());
+		}
 	}
 
 	@Test
