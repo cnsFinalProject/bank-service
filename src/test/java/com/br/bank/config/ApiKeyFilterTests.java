@@ -49,6 +49,28 @@ class ApiKeyFilterTests {
 	}
 
 	@Test
+	@DisplayName("설정된 키 앞뒤에 줄바꿈이나 공백이 섞여도 맞는 키는 통과한다")
+	void 설정_키의_앞뒤_공백은_뗀다() throws Exception {
+		for (String configured : new String[] {KEY + "\n", KEY + "\r\n", " " + KEY + " "}) {
+			MockFilterChain chain = new MockFilterChain();
+			MockHttpServletResponse response = run(new ApiKeyFilter(configured), request("/accounts", KEY), chain);
+
+			assertThat(response.getStatus()).isEqualTo(200);
+			assertThat(chain.getRequest()).isNotNull();
+		}
+	}
+
+	@Test
+	@DisplayName("헤더로 받은 키는 공백을 떼지 않고 그대로 비교해 401이다")
+	void 받은_키의_공백은_떼지_않는다() throws Exception {
+		MockFilterChain chain = new MockFilterChain();
+		MockHttpServletResponse response = run(filter, request("/accounts", KEY + " "), chain);
+
+		assertThat(response.getStatus()).isEqualTo(401);
+		assertThat(chain.getRequest()).isNull();
+	}
+
+	@Test
 	@DisplayName("설정된 키가 비어 있으면 상태 확인 주소를 빼고 모든 요청을 거절한다")
 	void 설정_키가_비면_모두_거절() throws Exception {
 		ApiKeyFilter blank = new ApiKeyFilter("");
