@@ -7,17 +7,17 @@
 ALTER TABLE tb_bacnt_m
   ADD COLUMN frst_rgtr_id VARCHAR(50) NOT NULL DEFAULT 'SVC:bank-service' COMMENT '최초등록자아이디' AFTER ver,
   ADD COLUMN last_mdfr_id VARCHAR(50) NOT NULL DEFAULT 'SVC:bank-service' COMMENT '최종수정자아이디' AFTER crt_dt,
-  ADD CONSTRAINT ck_bacnt_rgtr CHECK (frst_rgtr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)$' AND last_mdfr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)$');
+  ADD CONSTRAINT ck_bacnt_rgtr CHECK (frst_rgtr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)\\z' AND last_mdfr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)\\z');
 
 ALTER TABLE tb_dlng_t
   ADD COLUMN frst_rgtr_id VARCHAR(50) NOT NULL DEFAULT 'SVC:bank-service' COMMENT '최초등록자아이디' AFTER bank_rspns_cd,
   ADD COLUMN last_mdfr_id VARCHAR(50) NOT NULL DEFAULT 'SVC:bank-service' COMMENT '최종수정자아이디' AFTER crt_dt,
-  ADD CONSTRAINT ck_dlng_rgtr CHECK (frst_rgtr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)$' AND last_mdfr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)$');
+  ADD CONSTRAINT ck_dlng_rgtr CHECK (frst_rgtr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)\\z' AND last_mdfr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)\\z');
 
 ALTER TABLE tb_gnlgr_artcl_t
   ADD COLUMN frst_rgtr_id VARCHAR(50) NOT NULL DEFAULT 'SVC:bank-service' COMMENT '최초등록자아이디' AFTER memo_cn,
   ADD COLUMN last_mdfr_id VARCHAR(50) NOT NULL DEFAULT 'SVC:bank-service' COMMENT '최종수정자아이디' AFTER crt_dt,
   ADD COLUMN mdfcn_dt DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '수정일시' AFTER last_mdfr_id,
-  ADD CONSTRAINT ck_gnlgr_artcl_rgtr CHECK (frst_rgtr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)$' AND last_mdfr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)$');
+  ADD CONSTRAINT ck_gnlgr_artcl_rgtr CHECK (frst_rgtr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)\\z' AND last_mdfr_id REGEXP '(?-i)^(MBR:[1-9][0-9]*|OPTR:[1-9][0-9]*|SVC:[a-z]+(-[a-z]+)*-service)\\z');
 
 UPDATE tb_gnlgr_artcl_t SET mdfcn_dt = crt_dt;
