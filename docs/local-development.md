@@ -20,6 +20,7 @@ DB 준비와 기동 명령·포트는 아래 DB (로컬) 절에 있습니다.
    - 은행 B: Active profiles `local,bank-b`, Environment variables `SERVER_PORT=<다른 포트>;MOCK_BANK_API_KEY=<키>`
    - 명령줄(PowerShell): `$env:MOCK_BANK_API_KEY='<키>'; .\gradlew.bat bootRun --args='--spring.profiles.active=local,bank-a --server.port=<포트>'`
    - `MOCK_BANK_API_KEY`는 영문 · 숫자로 된 키를 쓴다(예: `openssl rand -hex 32`). 설정한 키의 앞뒤 공백 · 줄바꿈은 떼고 비교하며, 모의 오픈뱅킹이 보내는 키(같은 이름 `MOCK_BANK_API_KEY`)와 값이 같아야 한다. 없거나 공백뿐이면 상태 확인 주소(`/actuator/health` · `liveness` · `readiness`) 말고는 모두 401이다.
+   - `SEED_NAME_01` ~ `SEED_NAME_08`(시드 예금주 이름)도 환경 변수로 준다. 계좌 표가 비어 있을 때 시드를 넣으므로, 처음 켤 때 하나라도 비면 빠진 이름을 알리고 뜨지 않는다. 두 은행과 모의 오픈뱅킹에 같은 값을 준다. 이미 시드가 있으면 없어도 뜬다.
    - DB 포트를 바꿨다면 `LOCAL_BANK_DB_PORT`도 준다.
 3. 처음 켜면 로그에 `Successfully applied 1 migration`이 나온다. 표는 `bank_a_mig`(`bank_b_mig`) 계정이 만들고, 서비스는 `bank_a_app`(`bank_b_app`) 계정으로 붙는다. 원장은 넣기만 할 수 있다.
 
