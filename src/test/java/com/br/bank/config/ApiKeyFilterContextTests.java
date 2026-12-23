@@ -27,7 +27,7 @@ class ApiKeyFilterContextTests {
 	@Test
 	@DisplayName("MOCK_BANK_API_KEY로 준 키를 실으면 필터를 지나 컨트롤러까지 간다")
 	void 설정한_키로_통과한다() throws Exception {
-		// 은행 업무 주소는 아직 없어서, 필터를 지나면 404(주소 없음)가 난다
+		// /accounts는 없는 주소라(계좌번호가 있어야 한다), 필터를 지나면 404(주소 없음)가 난다
 		mvc.perform(get("/accounts").header(ApiKeyFilter.HEADER, KEY))
 				.andExpect(status().isNotFound());
 	}
