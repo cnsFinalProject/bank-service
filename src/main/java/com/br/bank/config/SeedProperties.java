@@ -7,4 +7,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 // names[0] ~ names[7] = SEED_NAME_01 ~ SEED_NAME_08
 @ConfigurationProperties("bank.seed")
 public record SeedProperties(List<String> names) {
+
+	// record 기본 toString은 실명을 그대로 찍으므로 개수만 보인다
+	@Override
+	public String toString() {
+		return "SeedProperties[names=" + (names == null ? 0 : names.size()) + "개(값 숨김)]";
+	}
+
 }

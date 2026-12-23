@@ -80,6 +80,15 @@ class SeedServiceTests {
 		verifyNoInteractions(jdbc);
 	}
 
+	@Test
+	@DisplayName("설정 객체를 문자열로 찍어도 이름은 안 나오고 개수만 나온다")
+	void 설정을_찍어도_이름은_숨김() {
+		assertThat(new SeedProperties(SeedServiceIntegrationTests.NAMES).toString())
+				.contains("8개(값 숨김)")
+				.doesNotContain(SeedServiceIntegrationTests.NAMES);
+		assertThat(new SeedProperties(null).toString()).contains("0개(값 숨김)");
+	}
+
 	// @Profile만 보므로 DB 대신 가짜 빈을 넣고 컨텍스트를 띄운다
 	final ApplicationContextRunner contexts = new ApplicationContextRunner()
 			.withPropertyValues("bank.code=901")
