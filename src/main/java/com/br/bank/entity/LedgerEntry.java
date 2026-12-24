@@ -40,7 +40,7 @@ public class LedgerEntry {
 	@Column(name = "artcl_type_cd", nullable = false, length = 20)
 	private LedgerEntryType type;
 
-	// 통장 적요(print_content). 고객 줄에만
+	// 통장 적요(print_content). 두 줄이 각자 자기 적요를 갖는다(출금이면 고객 줄 wd_print_content · 미결제 줄 dps_print_content). 시드 줄은 비어 있다
 	@Column(name = "memo_cn", length = 20)
 	private String printContent;
 
