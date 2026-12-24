@@ -8,6 +8,10 @@ spring:
       connection-init-sql: SET time_zone = '+00:00'
   jpa:
     open-in-view: false
+  jackson:
+    deserialization:
+      # 소수 금액(2.9)을 잘라 2원으로 읽지 않고 400으로 거절한다
+      accept-float-as-int: false
 
 bank:
   # 모의 오픈뱅킹 → 은행 호출 키(X-API-Key). 비어 있으면 상태 확인 주소(/actuator/health · liveness · readiness)는 빼고 모든 요청을 거절한다. 값은 실행 환경에서만 준다
