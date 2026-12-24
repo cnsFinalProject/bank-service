@@ -7,6 +7,7 @@ import org.springframework.stereotype.Repository;
 
 // 거래 1건이 바꾸는 것(처리 기록 · 잔액 · 원장)을 직접 쓴 SQL로 모은다. 트랜잭션은 서비스가 연다
 // 원장은 넣기만 한다(P5). 등록자 · 수정자 칸은 비워 두면 DB 기본값 SVC:bank-service가 들어간다
+// TODO(결정필요): 거래 · 원장의 등록자 · 수정자에 요청한 회원을 남길지. 오픈뱅킹이 요청한 회원을 넘기는 약속이 생기면 기록한다
 @Repository
 public class BankTransactionCommandRepository {
 
@@ -18,11 +19,20 @@ public class BankTransactionCommandRepository {
 		this.jdbc.setExceptionTranslator(new SQLErrorCodeSQLExceptionTranslator(dataSource));
 	}
 
+	// 지금 트랜잭션의 연결에서 잠금을 1초까지만 기다린다(DB 기본값은 50초). 문장마다 거는 대신 세션에 걸어 JPA의 FOR UPDATE까지 모두 덮는다
+	// 1초는 잠금 하나를 기다리는 시간이다. 세션 값은 롤백해도 남으므로 연결을 풀에 돌려주기 전에 resetLockWait()를 꼭 부른다
+	public void limitLockWait() {
+		jdbc.execute("set session innodb_lock_wait_timeout = 1");
+	}
+
+	public void resetLockWait() {
+		jdbc.execute("set session innodb_lock_wait_timeout = default");
+	}
+
 	// 번호 선점(P3). 같은 번호가 있으면 DuplicateKeyException이다. JPA save()는 같은 번호를 덮어써서 쓰지 않는다
-	// 같은 번호가 아직 처리 중(커밋 전)이면 이 INSERT만 1초까지 기다리고, 넘으면 PessimisticLockingFailureException이다
+	// 같은 번호가 아직 처리 중(커밋 전)이면 잠금 대기 제한까지 기다리고, 넘으면 PessimisticLockingFailureException이다
 	public void insertProcessing(String bankTranId, String requestHash) {
-		jdbc.update("set statement innodb_lock_wait_timeout = 1 for"
-				+ " insert into tb_dlng_t (bank_dlng_id, dmnd_hash, stts_cd) values (?, ?, 'PROCESSING')",
+		jdbc.update("insert into tb_dlng_t (bank_dlng_id, dmnd_hash, stts_cd) values (?, ?, 'PROCESSING')",
 				bankTranId, requestHash);
 	}
 

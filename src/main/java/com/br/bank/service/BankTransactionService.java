@@ -43,11 +43,19 @@ public class BankTransactionService {
 		String hash = requestHash("WITHDRAWAL", accountNo, request.amount());
 		String code;
 		try {
-			code = tx.execute(status -> doWithdraw(accountNo, request, hash));
+			code = tx.execute(status -> {
+				commands.limitLockWait();
+				try {
+					return doWithdraw(accountNo, request, hash);
+				} finally {
+					commands.resetLockWait();
+				}
+			});
 		} catch (DuplicateKeyException e) {
 			code = replay(request.bankTranId(), hash);
 		} catch (PessimisticLockingFailureException e) {
-			// 잠금 대기 초과 · 교착. 이 요청은 모두 되돌려져 저장된 것이 없다
+			// 같은 번호가 아직 처리 중이거나, 계좌 잠금을 1초 안에 얻지 못했거나 교착이다
+			// 이 요청은 모두 되돌려져 저장된 것이 없다. 같은 bankTranId로 다시 보내면 된다
 			code = IN_PROGRESS;
 		}
 		log.info("출금: bankTranId={} bankRspCode={} amount={}", request.bankTranId(), code, request.amount());

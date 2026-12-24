@@ -1,23 +1,28 @@
 package com.br.bank.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.br.bank.TestcontainersConfiguration;
+import com.br.bank.dto.BankTransactionRequest;
 import com.br.bank.entity.BankTransactionStatus;
 import com.br.bank.entity.LedgerEntry;
 import com.br.bank.entity.LedgerEntryType;
 import com.br.bank.repository.AccountRepository;
 import com.br.bank.repository.BankTransactionRepository;
 import com.br.bank.repository.LedgerEntryRepository;
+import com.br.bank.service.BankTransactionService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,12 +37,14 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 // 은행 A 시드(가짜 이름) 위에서 필터 → 컨트롤러 → 실제 DB(Testcontainers)까지 본다. # 번호는 구현 계획의 테스트 번호
@@ -53,6 +60,7 @@ class BankTransactionControllerTests {
 
 	static final String KEY = "transaction-test-bank-key";
 	static final String ACTIVE_NO = "901-100-000001";
+	static final String OTHER_ACTIVE_NO = "901-100-000003";
 	static final String SUSPENDED_NO = "901-100-000004";
 	static final String CLOSED_NO = "901-000-000009";
 	static final String MISSING_NO = "901-000-999999";
@@ -69,6 +77,9 @@ class BankTransactionControllerTests {
 
 	@Autowired
 	TransactionTemplate tx;
+
+	@Autowired
+	BankTransactionService bankTransactionService;
 
 	@Autowired
 	AccountRepository accounts;
@@ -166,6 +177,8 @@ class BankTransactionControllerTests {
 	@DisplayName("거래번호 · 적요 형식이 틀리거나 본문이 깨지면 HTTP 400이고 로그에 적요가 없다")
 	void 잘못된_본문(CapturedOutput output) throws Exception {
 		assertBadRequest(body("SHORT", "1000", "바로바로 테스트이", "T7"));
+		assertBadRequest(body("SEED9010000000000001", "1000", "바로바로 테스트이", "T7"));
+		assertBadRequest(body("M202612345u000000001", "1000", "바로바로 테스트이", "T7"));
 		assertBadRequest(body(TRAN_ID, "1000", "바로바로 테스트이테스트이테스트이테스트이", "T7"));
 		assertBadRequest(body(TRAN_ID, "1000", "바로바로 테스트이", " "));
 		assertBadRequest("{\"customerPrintContent\": \"바로바로 테스트이");
@@ -244,28 +257,55 @@ class BankTransactionControllerTests {
 	@Test
 	@DisplayName("같은 번호가 처리 중이면 1초쯤 기다린 뒤 400이고, 이 요청은 아무것도 저장하지 않는다")
 	void 처리_중() throws Exception {
-		CountDownLatch inserted = new CountDownLatch(1);
-		CountDownLatch release = new CountDownLatch(1);
-		try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
-			Future<?> first = pool.submit(() -> tx.executeWithoutResult(status -> {
-				jdbc.update("insert into tb_dlng_t (bank_dlng_id, dmnd_hash, stts_cd) values (?, ?, 'PROCESSING')", TRAN_ID, "a".repeat(64));
-				inserted.countDown();
-				await(release);
-				status.setRollbackOnly();
-			}));
-			try {
-				await(inserted);
-				long started = System.nanoTime();
-				assertThat(code(ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("400");
-				assertThat((System.nanoTime() - started) / 1_000_000).isBetween(500L, 5_000L);
-			} finally {
-				release.countDown();
-			}
-			first.get();
-		}
+		assertThat(codeWhileOpen(status -> {
+			jdbc.update("insert into tb_dlng_t (bank_dlng_id, dmnd_hash, stts_cd) values (?, ?, 'PROCESSING')", TRAN_ID, "a".repeat(64));
+			status.setRollbackOnly();
+		}, ACTIVE_NO, TRAN_ID)).isEqualTo("400");
 
 		assertThat(transactions.count()).isZero();
 		assertThat(balance(ACTIVE_NO)).isEqualTo(SEED_BALANCE);
+	}
+
+	// 같은 계좌면 고객 줄에서, 다른 계좌면 고객 차감 뒤 미결제 줄에서 기다린다
+	@ParameterizedTest
+	@ValueSource(strings = {ACTIVE_NO, OTHER_ACTIVE_NO})
+	@DisplayName("다른 번호가 계좌 잠금을 1초 넘게 쥐고 있으면 늦은 쪽은 400이고 저장된 것이 없으며, 다시 보내면 000이다")
+	void 계좌_잠금_대기_초과(String lateAccountNo) throws Exception {
+		assertThat(codeWhileOpen(status -> bankTransactionService.withdraw(ACTIVE_NO,
+				new BankTransactionRequest(OTHER_TRAN_ID, 300_000, "바로바로 테스트이", "T7")), lateAccountNo, TRAN_ID)).isEqualTo("400");
+
+		assertSaved(OTHER_TRAN_ID, BankTransactionStatus.SUCCEEDED, "000");
+		assertThat(transactions.findById(TRAN_ID)).isEmpty();
+		assertThat(ledger.findByBankTranId(TRAN_ID)).isEmpty();
+		assertThat(balance(ACTIVE_NO)).isEqualTo(4_700_000);
+		assertThat(balance(UNSETTLED)).isEqualTo(300_000);
+		assertLockWaitRestored();
+
+		assertThat(code(lateAccountNo, TRAN_ID, 300_000)).isEqualTo("000");
+		assertThat(balance(UNSETTLED)).isEqualTo(600_000);
+	}
+
+	// 서비스를 바로 불러 길이 검증을 건너뛴다. 미결제 적요가 칸(20자)보다 길어 원장 둘째 줄 INSERT가 DB에서 실패한다
+	@Test
+	@DisplayName("고객 차감 뒤 원장 둘째 줄에서 실패하면 모두 되돌리고, 같은 번호로 다시 보내면 한 번만 000이다")
+	void 중간_실패_롤백() throws Exception {
+		List<Long> balances = jdbc.queryForList("select blnc from tb_bacnt_m order by sn", Long.class);
+		long entries = ledger.count();
+
+		assertThatThrownBy(() -> bankTransactionService.withdraw(ACTIVE_NO,
+				new BankTransactionRequest(TRAN_ID, 300_000, "바로바로 테스트이", "가".repeat(21))))
+				.isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("memo_cn");
+
+		assertThat(jdbc.queryForList("select blnc from tb_bacnt_m order by sn", Long.class)).isEqualTo(balances);
+		assertThat(ledger.count()).isEqualTo(entries);
+		assertThat(transactions.count()).isZero();
+		assertLockWaitRestored();
+
+		assertThat(code(ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+		assertThat(code(ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+		assertThat(balance(ACTIVE_NO)).isEqualTo(4_700_000);
+		assertThat(ledger.findByBankTranId(TRAN_ID)).hasSize(2);
+		assertLockWaitRestored();
 	}
 
 	@Test
@@ -301,6 +341,38 @@ class BankTransactionControllerTests {
 			assertThat(saved.getStatus()).isEqualTo(status);
 			assertThat(saved.getBankRspCode()).isEqualTo(code);
 		});
+	}
+
+	// 다른 스레드가 work까지 하고 트랜잭션을 연 채로 있는 동안 출금을 보낸다. 1초쯤 기다렸다 답해야 한다
+	private String codeWhileOpen(Consumer<TransactionStatus> work, String accountNo, String bankTranId) throws Exception {
+		CountDownLatch ready = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		String code;
+		try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+			Future<?> first = pool.submit(() -> tx.executeWithoutResult(status -> {
+				work.accept(status);
+				ready.countDown();
+				await(release);
+			}));
+			try {
+				if (!ready.await(5, TimeUnit.SECONDS)) {
+					// 작업 스레드가 예외로 끝났으면 그 예외로, 아직 안 끝났으면 TimeoutException으로 실패한다
+					first.get(0, TimeUnit.SECONDS);
+				}
+				long started = System.nanoTime();
+				code = code(accountNo, bankTranId, 300_000);
+				assertThat((System.nanoTime() - started) / 1_000_000).isBetween(500L, 3_000L);
+			} finally {
+				release.countDown();
+			}
+			first.get(5, TimeUnit.SECONDS);
+		}
+		return code;
+	}
+
+	// 풀은 같은 스레드에 방금 쓴 연결을 다시 주므로, 출금에 쓴 연결의 값을 보게 된다
+	private void assertLockWaitRestored() {
+		assertThat(number("select @@session.innodb_lock_wait_timeout")).isEqualTo(number("select @@global.innodb_lock_wait_timeout"));
 	}
 
 	// 모두 준비된 뒤 한꺼번에 보낸다
@@ -365,7 +437,9 @@ class BankTransactionControllerTests {
 
 	private static void await(CountDownLatch latch) {
 		try {
-			latch.await();
+			if (!latch.await(5, TimeUnit.SECONDS)) {
+				throw new IllegalStateException("5초 안에 신호가 오지 않았다");
+			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			throw new IllegalStateException(e);
