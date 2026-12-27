@@ -6,6 +6,7 @@ import com.br.bank.entity.Account;
 import com.br.bank.entity.AccountStatus;
 import com.br.bank.entity.AccountType;
 import com.br.bank.entity.BankTransaction;
+import com.br.bank.entity.LedgerEntryType;
 import com.br.bank.repository.AccountRepository;
 import com.br.bank.repository.BankTransactionCommandRepository;
 import com.br.bank.repository.BankTransactionRepository;
@@ -40,13 +41,24 @@ public class BankTransactionService {
 	private final BankTransactionCommandRepository commands;
 
 	public BankTransactionResponse withdraw(String accountNo, BankTransactionRequest request) {
-		String hash = requestHash("WITHDRAWAL", accountNo, request.amount());
+		return execute(LedgerEntryType.WITHDRAW, accountNo, request);
+	}
+
+	// 입금 · 반환(미결제 → 고객)
+	public BankTransactionResponse deposit(String accountNo, BankTransactionRequest request) {
+		return execute(LedgerEntryType.DEPOSIT, accountNo, request);
+	}
+
+	private BankTransactionResponse execute(LedgerEntryType type, String accountNo, BankTransactionRequest request) {
+		boolean deposit = type == LedgerEntryType.DEPOSIT;
+		// 지문의 거래 종류. 이미 저장된 출금 기록과 맞아야 하므로 WITHDRAWAL을 바꾸지 않는다
+		String hash = requestHash(deposit ? "DEPOSIT" : "WITHDRAWAL", accountNo, request.amount());
 		String code;
 		try {
 			code = tx.execute(status -> {
 				commands.limitLockWait();
 				try {
-					return doWithdraw(accountNo, request, hash);
+					return doExecute(type, accountNo, request, hash);
 				} finally {
 					commands.resetLockWait();
 				}
@@ -58,23 +70,26 @@ public class BankTransactionService {
 			// 이 요청은 모두 되돌려져 저장된 것이 없다. 같은 bankTranId로 다시 보내면 된다
 			code = IN_PROGRESS;
 		}
-		log.info("출금: bankTranId={} bankRspCode={} amount={}", request.bankTranId(), code, request.amount());
+		log.info("{}: bankTranId={} bankRspCode={} amount={}", deposit ? "입금" : "출금", request.bankTranId(), code, request.amount());
 		return new BankTransactionResponse(request.bankTranId(), code);
 	}
 
-	private String doWithdraw(String accountNo, BankTransactionRequest request, String hash) {
+	private String doExecute(LedgerEntryType type, String accountNo, BankTransactionRequest request, String hash) {
 		String bankTranId = request.bankTranId();
 		long amount = request.amount();
 		commands.insertProcessing(bankTranId, hash);
-		if (!commands.withdraw(accountNo, amount)) {
+		boolean deposit = type == LedgerEntryType.DEPOSIT;
+		if (!(deposit ? commands.deposit(accountNo, amount) : commands.withdraw(accountNo, amount))) {
 			// 거절도 커밋한다. 같은 번호가 다시 와도 같은 답을 준다
 			String code = rejectCode(accountNo);
 			commands.markFailed(bankTranId, code);
 			return code;
 		}
-		commands.addToInternal(UNSETTLED, amount);
-		commands.insertWithdrawEntry(bankTranId, accountNo, -amount, request.customerPrintContent());
-		commands.insertWithdrawEntry(bankTranId, UNSETTLED, amount, request.unsettledPrintContent());
+		// 출금 은행과 입금 은행이 다르면 한쪽 미결제는 +, 한쪽은 -다. 그래서 미결제가 모자라도 입금을 거절하지 않는다
+		long customerAmount = deposit ? amount : -amount;
+		commands.addToInternal(UNSETTLED, -customerAmount);
+		commands.insertEntry(bankTranId, type, accountNo, customerAmount, request.customerPrintContent());
+		commands.insertEntry(bankTranId, type, UNSETTLED, -customerAmount, request.unsettledPrintContent());
 		commands.markSucceeded(bankTranId);
 		return SUCCEEDED;
 	}

@@ -1,5 +1,6 @@
 package com.br.bank.repository;
 
+import com.br.bank.entity.LedgerEntryType;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SQLErrorCodeSQLExceptionTranslator;
@@ -51,17 +52,24 @@ public class BankTransactionCommandRepository {
 				amount, accountNum, amount) == 1;
 	}
 
-	// 내부 계정 잔액에 더한다. 마이너스도 된다
+	// 고객 계좌에 더한다(P4). 정상일 때만 바뀐다. 바뀌었으면 true
+	public boolean deposit(String accountNum, long amount) {
+		return jdbc.update("update tb_bacnt_m set blnc = blnc + ?"
+				+ " where bacnt_no = ? and bacnt_type_cd = 'CUSTOMER' and stts_cd = 'ACTIVE'",
+				amount, accountNum) == 1;
+	}
+
+	// 내부 계정 잔액에 더한다(빼려면 음수). 잔액은 마이너스도 된다
 	public void addToInternal(String accountNum, long amount) {
 		requireOne(jdbc.update("update tb_bacnt_m set blnc = blnc + ? where bacnt_no = ? and bacnt_type_cd <> 'CUSTOMER'",
 				amount, accountNum));
 	}
 
 	// 원장 한 줄. 거래 후 잔액은 같은 트랜잭션에서 방금 바꾼 계좌 잔액이라 잔액을 바꾼 뒤에 부른다
-	public void insertWithdrawEntry(String bankTranId, String accountNum, long amount, String printContent) {
+	public void insertEntry(String bankTranId, LedgerEntryType type, String accountNum, long amount, String printContent) {
 		requireOne(jdbc.update("insert into tb_gnlgr_artcl_t (bank_dlng_id, bacnt_sn, amt, aftr_blnc, artcl_type_cd, memo_cn)"
-				+ " select ?, sn, ?, blnc, 'WITHDRAW', ? from tb_bacnt_m where bacnt_no = ?",
-				bankTranId, amount, printContent, accountNum));
+				+ " select ?, sn, ?, blnc, ?, ? from tb_bacnt_m where bacnt_no = ?",
+				bankTranId, amount, type.name(), printContent, accountNum));
 	}
 
 	private void finish(String bankTranId, String status, String bankRspCode) {
