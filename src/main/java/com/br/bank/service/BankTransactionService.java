@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -33,6 +34,7 @@ public class BankTransactionService {
 	private static final String SUCCEEDED = "000";
 	private static final String MISMATCH = "409";
 	private static final String IN_PROGRESS = "400";
+	private static final String CLOSED = "813";
 
 	// @Transactional 대신 쓴다. 중복 키로 실패한 트랜잭션을 끝낸 뒤 새 트랜잭션에서 첫 결과를 읽어야 한다
 	private final TransactionTemplate tx;
@@ -49,29 +51,44 @@ public class BankTransactionService {
 		return execute(LedgerEntryType.DEPOSIT, accountNo, request);
 	}
 
+	// 결과 확정(P2). 기록이 없으면 번호를 닫아(813) 늦게 온 출금 · 입금이 돈을 움직이지 못하게 한다. 잔액 · 원장은 건드리지 않는다
+	// 커밋 전인 거래는 조회에 안 보이므로 조회가 아니라 INSERT를 먼저 한다
+	public BankTransactionResponse settle(String bankTranId) {
+		String code = inTransaction(() -> {
+			commands.insertClosed(bankTranId);
+			return CLOSED;
+		}, () -> transactions.findById(bankTranId).orElseThrow().getBankRspCode());
+		log.info("결과 확정: bankTranId={} bankRspCode={}", bankTranId, code);
+		return new BankTransactionResponse(bankTranId, code);
+	}
+
 	private BankTransactionResponse execute(LedgerEntryType type, String accountNo, BankTransactionRequest request) {
 		boolean deposit = type == LedgerEntryType.DEPOSIT;
 		// 지문의 거래 종류. 이미 저장된 출금 기록과 맞아야 하므로 WITHDRAWAL을 바꾸지 않는다
 		String hash = requestHash(deposit ? "DEPOSIT" : "WITHDRAWAL", accountNo, request.amount());
-		String code;
+		String code = inTransaction(() -> doExecute(type, accountNo, request, hash), () -> replay(request.bankTranId(), hash));
+		log.info("{}: bankTranId={} bankRspCode={} amount={}", deposit ? "입금" : "출금", request.bankTranId(), code, request.amount());
+		return new BankTransactionResponse(request.bankTranId(), code);
+	}
+
+	// 잠금을 1초까지만 기다리는 한 트랜잭션. 같은 번호가 이미 있으면 되돌린 뒤 onDuplicate로 저장된 결과를 읽는다
+	private String inTransaction(Supplier<String> work, Supplier<String> onDuplicate) {
 		try {
-			code = tx.execute(status -> {
+			return tx.execute(status -> {
 				commands.limitLockWait();
 				try {
-					return doExecute(type, accountNo, request, hash);
+					return work.get();
 				} finally {
 					commands.resetLockWait();
 				}
 			});
 		} catch (DuplicateKeyException e) {
-			code = replay(request.bankTranId(), hash);
+			return onDuplicate.get();
 		} catch (PessimisticLockingFailureException e) {
 			// 같은 번호가 아직 처리 중이거나, 계좌 잠금을 1초 안에 얻지 못했거나 교착이다
 			// 이 요청은 모두 되돌려져 저장된 것이 없다. 같은 bankTranId로 다시 보내면 된다
-			code = IN_PROGRESS;
+			return IN_PROGRESS;
 		}
-		log.info("{}: bankTranId={} bankRspCode={} amount={}", deposit ? "입금" : "출금", request.bankTranId(), code, request.amount());
-		return new BankTransactionResponse(request.bankTranId(), code);
 	}
 
 	private String doExecute(LedgerEntryType type, String accountNo, BankTransactionRequest request, String hash) {
@@ -112,6 +129,10 @@ public class BankTransactionService {
 	// 중복 키는 첫 요청이 커밋된 뒤에만 나므로 결과가 이미 저장돼 있다. 돈은 움직이지 않는다
 	private String replay(String bankTranId, String hash) {
 		BankTransaction saved = transactions.findById(bankTranId).orElseThrow();
+		if (saved.getRequestHash() == null) {
+			// settle이 닫은 번호다. 비교할 내용이 없으므로 무엇이 와도 813이다
+			return CLOSED;
+		}
 		return hash.equals(saved.getRequestHash()) ? saved.getBankRspCode() : MISMATCH;
 	}
 

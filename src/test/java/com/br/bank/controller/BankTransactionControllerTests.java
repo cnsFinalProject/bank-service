@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import org.junit.jupiter.api.AfterEach;
@@ -511,6 +512,160 @@ class BankTransactionControllerTests {
 		assertThat(output).doesNotContain(ACTIVE_NO, SUSPENDED_NO, "테스트", "바로바로");
 	}
 
+	@Test
+	@DisplayName("기록이 없는 번호를 확정하면 번호를 닫고 813이며, 다시 불러도 813이고 줄은 하나다")
+	void 확정_기록_없음() throws Exception {
+		performSettle(TRAN_ID).andExpect(status().isOk()).andExpect(content().json("""
+				{"bankTranId": "M202612345U000000001", "bankRspCode": "813"}""", JsonCompareMode.STRICT));
+		assertThat(settle(TRAN_ID)).isEqualTo("813");
+
+		assertThat(transactions.count()).isEqualTo(1);
+		assertClosed(TRAN_ID);
+		assertLockWaitRestored();
+	}
+
+	@Test
+	@DisplayName("같은 번호 확정 10번이 동시에 와도 모두 813이고 줄은 하나다")
+	void 확정_동시_10번() throws Exception {
+		assertThat(concurrently(10, i -> () -> settle(TRAN_ID))).containsOnly("813").hasSize(10);
+
+		assertThat(transactions.count()).isEqualTo(1);
+		assertClosed(TRAN_ID);
+	}
+
+	@ParameterizedTest
+	@CsvSource({"withdrawal," + ACTIVE_NO + ",300000,000", "deposit," + ACTIVE_NO + ",300000,000",
+			"withdrawal," + MISSING_NO + ",1,404", "deposit," + MISSING_NO + ",1,404",
+			"withdrawal," + CLOSED_NO + ",1,410", "deposit," + CLOSED_NO + ",1,410",
+			"withdrawal," + ACTIVE_NO + ",5000001,422", "deposit," + UNSETTLED + ",1,422",
+			"withdrawal," + SUSPENDED_NO + ",1,423", "deposit," + SUSPENDED_NO + ",1,423"})
+	@DisplayName("이미 끝난 출금 · 입금을 확정하면 저장된 코드를 주고 기록 · 잔액 · 원장은 그대로다")
+	void 확정_이미_끝난_거래(String command, String accountNo, long amount, String expected) throws Exception {
+		assertThat(code(command, accountNo, TRAN_ID, amount)).isEqualTo(expected);
+		var saved = jdbc.queryForList("select * from tb_dlng_t");
+		var balances = jdbc.queryForList("select * from tb_bacnt_m order by sn");
+		long entries = ledger.count();
+
+		assertThat(settle(TRAN_ID)).isEqualTo(expected);
+		assertThat(settle(TRAN_ID)).isEqualTo(expected);
+
+		assertThat(jdbc.queryForList("select * from tb_dlng_t")).isEqualTo(saved);
+		assertThat(jdbc.queryForList("select * from tb_bacnt_m order by sn")).isEqualTo(balances);
+		assertThat(ledger.count()).isEqualTo(entries);
+		assertLockWaitRestored();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {WITHDRAWAL, DEPOSIT})
+	@DisplayName("닫힌 번호로 늦게 온 출금 · 입금은 여러 번 보내도, 내용이 달라도 813이고 돈은 그대로다")
+	void 닫힌_번호로_늦게_온_거래(String command) throws Exception {
+		assertThat(settle(TRAN_ID)).isEqualTo("813");
+
+		assertThat(code(command, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("813");
+		assertThat(code(command, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("813");
+		assertThat(code(command, OTHER_ACTIVE_NO, TRAN_ID, 1)).isEqualTo("813");
+
+		assertThat(transactions.count()).isEqualTo(1);
+		assertThat(balance(OTHER_ACTIVE_NO)).isEqualTo(SEED_BALANCE);
+		assertClosed(TRAN_ID);
+		assertLockWaitRestored();
+	}
+
+	@Test
+	@DisplayName("출금이 커밋 전이면 확정은 1초쯤 기다린 뒤 400이고 저장하지 않으며, 커밋된 뒤 다시 부르면 000이다")
+	void 확정_처리_중() throws Exception {
+		assertThat(codeWhileOpen(status -> bankTransactionService.withdraw(ACTIVE_NO,
+				new BankTransactionRequest(TRAN_ID, 300_000, "바로바로 테스트이", "T7")), () -> settle(TRAN_ID))).isEqualTo("400");
+		assertLockWaitRestored();
+
+		assertThat(transactions.count()).isEqualTo(1);
+		assertSaved(TRAN_ID, BankTransactionStatus.SUCCEEDED, "000");
+		assertThat(settle(TRAN_ID)).isEqualTo("000");
+		assertThat(balance(ACTIVE_NO)).isEqualTo(4_700_000);
+	}
+
+	@Test
+	@DisplayName("앞선 출금이 되돌려지면 기다리던 확정이 813으로 번호를 닫는다")
+	void 확정_대기_중_롤백() throws Exception {
+		CountDownLatch ready = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+			Future<?> withdrawal = pool.submit(() -> tx.executeWithoutResult(status -> {
+				bankTransactionService.withdraw(ACTIVE_NO, new BankTransactionRequest(TRAN_ID, 300_000, "바로바로 테스트이", "T7"));
+				status.setRollbackOnly();
+				ready.countDown();
+				await(release);
+			}));
+			try {
+				await(ready);
+				Future<String> settle = pool.submit(() -> settle(TRAN_ID));
+				// 출금이 열려 있는 동안은 답하지 못하고 기다린다
+				assertThatThrownBy(() -> settle.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+				release.countDown();
+				assertThat(settle.get(5, TimeUnit.SECONDS)).isEqualTo("813");
+			} finally {
+				release.countDown();
+			}
+			withdrawal.get(5, TimeUnit.SECONDS);
+		}
+
+		assertThat(transactions.count()).isEqualTo(1);
+		assertClosed(TRAN_ID);
+	}
+
+	@ParameterizedTest
+	@CsvSource({"withdrawal,-1000", "deposit,1000"})
+	@DisplayName("#26 확정과 출금 · 입금이 동시에 와도 둘 다 000이고 돈이 한 번 움직이거나, 둘 다 813이고 돈이 안 움직인다")
+	void 확정과_거래_동시(String command, long change) throws Exception {
+		int succeeded = 0;
+		for (int round = 0; round < 30; round++) {
+			String bankTranId = "M202612345U%09d".formatted(round);
+			int settleFirst = round % 2;
+			List<String> codes = concurrently(2, i -> () -> untilDone(
+					() -> i == settleFirst ? settle(bankTranId) : code(command, ACTIVE_NO, bankTranId, 1_000)));
+
+			assertThat(codes).isIn(List.of("000", "000"), List.of("813", "813"));
+			boolean moved = codes.contains("000");
+			assertThat(ledger.findByBankTranId(bankTranId)).hasSize(moved ? 2 : 0);
+			succeeded += moved ? 1 : 0;
+		}
+
+		assertThat(transactions.count()).isEqualTo(30);
+		assertThat(balance(ACTIVE_NO)).isEqualTo(SEED_BALANCE + succeeded * change);
+		assertThat(balance(UNSETTLED)).isEqualTo(-succeeded * change);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"SHORT", "SEED9010000000000001", "M202612345u000000001", "M202612345U0000000012"})
+	@DisplayName("확정할 번호의 형식이 틀리면 본문 없는 HTTP 400이고 저장하지 않으며 그 값을 로그에 남기지 않는다")
+	void 확정_잘못된_번호(String bankTranId, CapturedOutput output) throws Exception {
+		performSettle(bankTranId).andExpect(status().isBadRequest()).andExpect(content().string(""));
+
+		assertThat(transactions.count()).isZero();
+		assertThat(output).doesNotContain(bankTranId);
+	}
+
+	@Test
+	@DisplayName("X-API-Key 없이 확정하면 401이고 저장하지 않는다")
+	void 확정_키_없음() throws Exception {
+		mvc.perform(post("/transactions/{bankTranId}/settle", TRAN_ID)).andExpect(status().isUnauthorized());
+
+		assertThat(transactions.count()).isZero();
+	}
+
+	@Test
+	@DisplayName("확정 로그에는 거래번호 · 결과 코드만 있고 계좌번호 · 예금주 · 적요는 없다")
+	void 확정_로그에_개인정보가_없다(CapturedOutput output) throws Exception {
+		code(ACTIVE_NO, TRAN_ID, 300_000);
+		settle(TRAN_ID);
+		settle(OTHER_TRAN_ID);
+		code(ACTIVE_NO, OTHER_TRAN_ID, 300_000);
+
+		assertThat(output).contains("결과 확정: bankTranId=" + TRAN_ID + " bankRspCode=000",
+				"결과 확정: bankTranId=" + OTHER_TRAN_ID + " bankRspCode=813");
+		assertThat(output).doesNotContain(ACTIVE_NO, "테스트", "바로바로");
+	}
+
 	// 거절은 HTTP 200 + 코드로 답하고, 결과만 저장하며 돈 · 원장은 그대로다
 	private void assertRejected(String accountNo, long amount, String expected) throws Exception {
 		assertRejected(WITHDRAWAL, accountNo, amount, expected);
@@ -524,6 +679,15 @@ class BankTransactionControllerTests {
 		assertSaved(TRAN_ID, BankTransactionStatus.FAILED, expected);
 		assertThat(jdbc.queryForList("select blnc from tb_bacnt_m order by sn", Long.class)).isEqualTo(before);
 		assertThat(ledger.findByBankTranId(TRAN_ID)).isEmpty();
+	}
+
+	// settle이 닫은 줄: FAILED · 813 · 해시 없음. 돈은 시드 그대로다
+	private void assertClosed(String bankTranId) {
+		assertSaved(bankTranId, BankTransactionStatus.FAILED, "813");
+		assertThat(transactions.findById(bankTranId).orElseThrow().getRequestHash()).isNull();
+		assertThat(ledger.findByBankTranId(bankTranId)).isEmpty();
+		assertThat(balance(ACTIVE_NO)).isEqualTo(SEED_BALANCE);
+		assertThat(balance(UNSETTLED)).isZero();
 	}
 
 	private void assertBadRequest(String body) throws Exception {
@@ -549,6 +713,10 @@ class BankTransactionControllerTests {
 	}
 
 	private String codeWhileOpen(Consumer<TransactionStatus> work, String command, String accountNo, String bankTranId) throws Exception {
+		return codeWhileOpen(work, () -> code(command, accountNo, bankTranId, 300_000));
+	}
+
+	private String codeWhileOpen(Consumer<TransactionStatus> work, Callable<String> request) throws Exception {
 		CountDownLatch ready = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
 		String code;
@@ -564,7 +732,7 @@ class BankTransactionControllerTests {
 					first.get(0, TimeUnit.SECONDS);
 				}
 				long started = System.nanoTime();
-				code = code(command, accountNo, bankTranId, 300_000);
+				code = request.call();
 				assertThat((System.nanoTime() - started) / 1_000_000).isBetween(500L, 3_000L);
 			} finally {
 				release.countDown();
@@ -614,9 +782,29 @@ class BankTransactionControllerTests {
 	}
 
 	private String code(String command, String accountNo, String body) throws Exception {
-		String response = perform(command, accountNo, body).andExpect(status().isOk())
-				.andReturn().getResponse().getContentAsString();
+		return bankRspCode(perform(command, accountNo, body));
+	}
+
+	private String settle(String bankTranId) throws Exception {
+		return bankRspCode(performSettle(bankTranId));
+	}
+
+	private ResultActions performSettle(String bankTranId) throws Exception {
+		return mvc.perform(post("/transactions/{bankTranId}/settle", bankTranId).header("X-API-Key", KEY));
+	}
+
+	private static String bankRspCode(ResultActions result) throws Exception {
+		String response = result.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
 		return response.replaceAll(".*\"bankRspCode\":\"(\\d{3})\".*", "$1");
+	}
+
+	// 400(저장한 것 없음)이면 같은 번호로 다시 보내 끝낸다
+	private static String untilDone(Callable<String> request) throws Exception {
+		String code = "400";
+		for (int attempt = 0; attempt < 10 && code.equals("400"); attempt++) {
+			code = request.call();
+		}
+		return code;
 	}
 
 	private ResultActions withdraw(String accountNo, String bankTranId, long amount) throws Exception {

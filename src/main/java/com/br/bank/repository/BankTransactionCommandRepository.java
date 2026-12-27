@@ -37,6 +37,11 @@ public class BankTransactionCommandRepository {
 				bankTranId, requestHash);
 	}
 
+	// 결과 확정(settle)이 기록 없는 번호를 닫는다. 요청 해시가 없는 줄은 이것뿐이다. 중복 키 · 잠금 대기는 insertProcessing과 같다
+	public void insertClosed(String bankTranId) {
+		jdbc.update("insert into tb_dlng_t (bank_dlng_id, stts_cd, bank_rspns_cd) values (?, 'FAILED', '813')", bankTranId);
+	}
+
 	public void markSucceeded(String bankTranId) {
 		finish(bankTranId, "SUCCEEDED", "000");
 	}
