@@ -30,6 +30,13 @@ public class BankTransactionController {
 		return bankTransactionService.withdraw(accountNo, request);
 	}
 
+	// 입금과 반환이 함께 쓴다. 은행은 둘을 구분하지 않는다
+	@PostMapping(value = "/accounts/{no}/transactions", params = "command=deposit")
+	public BankTransactionResponse deposit(@PathVariable("no") String accountNo,
+			@Valid @RequestBody BankTransactionRequest request) {
+		return bankTransactionService.deposit(accountNo, request);
+	}
+
 	// 예외 메시지에 적요(상대 이름)나 본문 조각이 들어갈 수 있어 예외를 받지도 남기지도 않는다
 	@ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentNotValidException.class})
 	@ResponseStatus(HttpStatus.BAD_REQUEST)

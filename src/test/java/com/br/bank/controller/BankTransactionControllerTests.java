@@ -17,6 +17,7 @@ import com.br.bank.repository.LedgerEntryRepository;
 import com.br.bank.service.BankTransactionService;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -59,6 +61,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class BankTransactionControllerTests {
 
 	static final String KEY = "transaction-test-bank-key";
+	static final String WITHDRAWAL = "withdrawal";
+	static final String DEPOSIT = "deposit";
 	static final String ACTIVE_NO = "901-100-000001";
 	static final String OTHER_ACTIVE_NO = "901-100-000003";
 	static final String SUSPENDED_NO = "901-100-000004";
@@ -319,11 +323,203 @@ class BankTransactionControllerTests {
 		assertThat(output).doesNotContain(ACTIVE_NO, SUSPENDED_NO, "테스트", "바로바로");
 	}
 
+	@Test
+	@DisplayName("입금하면 고객 잔액이 늘고 미결제가 줄며 원장 2줄에 각자 적요와 거래 후 잔액이 남는다")
+	void 입금_성공() throws Exception {
+		assertThat(code(OTHER_ACTIVE_NO, OTHER_TRAN_ID, 500_000)).isEqualTo("000");
+
+		perform(DEPOSIT, ACTIVE_NO, body(TRAN_ID, "300000", "바로바로 테스트삼", "T8")).andExpect(status().isOk())
+				.andExpect(content().json("""
+						{"bankTranId": "M202612345U000000001", "bankRspCode": "000"}""", JsonCompareMode.STRICT));
+
+		assertThat(balance(ACTIVE_NO)).isEqualTo(5_300_000);
+		assertThat(balance(UNSETTLED)).isEqualTo(200_000);
+		assertSaved(TRAN_ID, BankTransactionStatus.SUCCEEDED, "000");
+		List<LedgerEntry> entries = ledger.findByBankTranId(TRAN_ID);
+		assertThat(entries).hasSize(2).allSatisfy(e -> assertThat(e.getType()).isEqualTo(LedgerEntryType.DEPOSIT));
+		assertThat(entries).filteredOn(e -> e.getAccountId().equals(accountId(ACTIVE_NO))).singleElement().satisfies(e -> {
+			assertThat(e.getAmount()).isEqualTo(300_000);
+			assertThat(e.getBalanceAfter()).isEqualTo(5_300_000);
+			assertThat(e.getPrintContent()).isEqualTo("바로바로 테스트삼");
+		});
+		assertThat(entries).filteredOn(e -> e.getAccountId().equals(accountId(UNSETTLED))).singleElement().satisfies(e -> {
+			assertThat(e.getAmount()).isEqualTo(-300_000);
+			assertThat(e.getBalanceAfter()).isEqualTo(200_000);
+			assertThat(e.getPrintContent()).isEqualTo("T8");
+		});
+	}
+
+	@Test
+	@DisplayName("미결제가 0이어도 입금되고 미결제는 마이너스가 된다")
+	void 미결제가_0일_때_입금() throws Exception {
+		assertThat(code(DEPOSIT, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+
+		assertThat(balance(ACTIVE_NO)).isEqualTo(5_300_000);
+		assertThat(balance(UNSETTLED)).isEqualTo(-300_000);
+	}
+
+	@Test
+	@DisplayName("은행 안에서 출금한 돈을 다른 고객에게 입금하면 미결제가 처음 값으로 돌아온다")
+	void 출금_뒤_입금() throws Exception {
+		long unsettled = balance(UNSETTLED);
+
+		assertThat(code(ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+		assertThat(code(DEPOSIT, OTHER_ACTIVE_NO, OTHER_TRAN_ID, 300_000)).isEqualTo("000");
+
+		assertThat(balance(ACTIVE_NO)).isEqualTo(4_700_000);
+		assertThat(balance(OTHER_ACTIVE_NO)).isEqualTo(5_300_000);
+		assertThat(balance(UNSETTLED)).isEqualTo(unsettled);
+	}
+
+	@ParameterizedTest
+	@CsvSource({MISSING_NO + ",404", CLOSED_NO + ",410", SUSPENDED_NO + ",423", UNSETTLED + ",422", "INTERNAL_EXTERNAL_IN,422"})
+	@DisplayName("없음 404 · 해지 410 · 정지 423 · 내부 계정 422로 입금을 거절하고, 다시 보내도 같은 답이다")
+	void 입금_거절(String accountNo, String expected) throws Exception {
+		assertRejected(DEPOSIT, accountNo, 300_000, expected);
+		assertRejected(DEPOSIT, accountNo, 300_000, expected);
+	}
+
+	@Test
+	@DisplayName("같은 번호로 입금이 다시 오면 적요가 달라도 첫 결과를 주고, 금액이나 계좌가 다르면 409다. 돈은 한 번만 움직인다")
+	void 입금_같은_번호() throws Exception {
+		assertThat(code(DEPOSIT, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+
+		assertThat(code(DEPOSIT, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+		assertThat(code(DEPOSIT, ACTIVE_NO, body(TRAN_ID, "300000", "바로바로 반환", "T9"))).isEqualTo("000");
+		assertThat(code(DEPOSIT, ACTIVE_NO, TRAN_ID, 300_001)).isEqualTo("409");
+		assertThat(code(DEPOSIT, OTHER_ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("409");
+
+		assertThat(balance(ACTIVE_NO)).isEqualTo(5_300_000);
+		assertThat(balance(OTHER_ACTIVE_NO)).isEqualTo(SEED_BALANCE);
+		assertThat(ledger.findByBankTranId(TRAN_ID)).hasSize(2);
+		assertSaved(TRAN_ID, BankTransactionStatus.SUCCEEDED, "000");
+	}
+
+	@ParameterizedTest
+	@CsvSource({"withdrawal,deposit,4700000", "deposit,withdrawal,5300000"})
+	@DisplayName("출금에 쓴 번호로 입금하거나 입금에 쓴 번호로 출금하면 409이고 돈은 첫 거래만큼만 움직인다")
+	void 다른_종류에_쓴_번호(String first, String second, long expectedBalance) throws Exception {
+		assertThat(code(first, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+
+		assertThat(code(second, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("409");
+
+		assertThat(balance(ACTIVE_NO)).isEqualTo(expectedBalance);
+		assertThat(ledger.findByBankTranId(TRAN_ID)).hasSize(2);
+		assertSaved(TRAN_ID, BankTransactionStatus.SUCCEEDED, "000");
+	}
+
+	@Test
+	@DisplayName("같은 번호 입금 10번이 동시에 와도 모두 000이고 한 번만 입금된다")
+	void 입금_같은_번호_동시_10번() throws Exception {
+		assertThat(concurrently(10, i -> () -> code(DEPOSIT, ACTIVE_NO, TRAN_ID, 300_000))).containsOnly("000").hasSize(10);
+
+		assertThat(balance(ACTIVE_NO)).isEqualTo(5_300_000);
+		assertThat(balance(UNSETTLED)).isEqualTo(-300_000);
+		assertThat(ledger.findByBankTranId(TRAN_ID)).hasSize(2);
+	}
+
+	// 잠금으로 400이 나오면 같은 번호로 다시 보낸다. 원장 합은 @AfterEach가 본다
+	@Test
+	@DisplayName("같은 계좌에 출금 10건과 입금 10건이 동시에 와도 모두 끝나고 고객 잔액과 미결제가 맞는다")
+	void 출금_입금_동시() throws Exception {
+		assertThat(concurrently(20, i -> () -> {
+			String code = "400";
+			for (int attempt = 0; attempt < 10 && code.equals("400"); attempt++) {
+				code = i % 2 == 0 ? code(ACTIVE_NO, "M202612345U%09d".formatted(i), 100_000)
+						: code(DEPOSIT, ACTIVE_NO, "M202612345U%09d".formatted(i), 30_000);
+			}
+			return code;
+		})).containsOnly("000").hasSize(20);
+
+		assertThat(balance(ACTIVE_NO)).isEqualTo(4_300_000);
+		assertThat(balance(UNSETTLED)).isEqualTo(700_000);
+		assertThat(transactions.count()).isEqualTo(20);
+	}
+
+	@Test
+	@DisplayName("같은 번호가 처리 중이면 입금도 1초쯤 기다린 뒤 400이고 아무것도 저장하지 않는다")
+	void 입금_처리_중() throws Exception {
+		assertThat(codeWhileOpen(status -> {
+			jdbc.update("insert into tb_dlng_t (bank_dlng_id, dmnd_hash, stts_cd) values (?, ?, 'PROCESSING')", TRAN_ID, "a".repeat(64));
+			status.setRollbackOnly();
+		}, DEPOSIT, ACTIVE_NO, TRAN_ID)).isEqualTo("400");
+
+		assertThat(transactions.count()).isZero();
+		assertThat(ledger.findByBankTranId(TRAN_ID)).isEmpty();
+		assertThat(balance(ACTIVE_NO)).isEqualTo(SEED_BALANCE);
+		assertLockWaitRestored();
+	}
+
+	// 같은 계좌면 고객 줄에서, 다른 계좌면 고객 입금 뒤 미결제 줄에서 기다린다
+	@ParameterizedTest
+	@ValueSource(strings = {ACTIVE_NO, OTHER_ACTIVE_NO})
+	@DisplayName("출금이 계좌 잠금을 1초 넘게 쥐고 있으면 입금은 400이고 저장된 것이 없으며, 다시 보내면 000이다")
+	void 입금_계좌_잠금_대기_초과(String lateAccountNo) throws Exception {
+		assertThat(codeWhileOpen(status -> bankTransactionService.withdraw(ACTIVE_NO,
+				new BankTransactionRequest(OTHER_TRAN_ID, 300_000, "바로바로 테스트이", "T7")), DEPOSIT, lateAccountNo, TRAN_ID)).isEqualTo("400");
+
+		assertThat(transactions.findById(TRAN_ID)).isEmpty();
+		assertThat(ledger.findByBankTranId(TRAN_ID)).isEmpty();
+		assertThat(balance(ACTIVE_NO)).isEqualTo(4_700_000);
+		assertThat(balance(UNSETTLED)).isEqualTo(300_000);
+		assertLockWaitRestored();
+
+		assertThat(code(DEPOSIT, lateAccountNo, TRAN_ID, 300_000)).isEqualTo("000");
+		assertThat(balance(UNSETTLED)).isZero();
+	}
+
+	// 중간_실패_롤백과 같은 방법으로 원장 둘째 줄 INSERT를 실패시킨다
+	@Test
+	@DisplayName("입금 중간에 실패하면 번호 · 잔액 · 원장을 모두 되돌리고, 같은 번호로 다시 보내면 000이다")
+	void 입금_중간_실패_롤백() throws Exception {
+		List<Long> balances = jdbc.queryForList("select blnc from tb_bacnt_m order by sn", Long.class);
+		long entries = ledger.count();
+
+		assertThatThrownBy(() -> bankTransactionService.deposit(ACTIVE_NO,
+				new BankTransactionRequest(TRAN_ID, 300_000, "바로바로 테스트이", "가".repeat(21))))
+				.isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("memo_cn");
+
+		assertThat(jdbc.queryForList("select blnc from tb_bacnt_m order by sn", Long.class)).isEqualTo(balances);
+		assertThat(ledger.count()).isEqualTo(entries);
+		assertThat(transactions.count()).isZero();
+		assertLockWaitRestored();
+
+		assertThat(code(DEPOSIT, ACTIVE_NO, TRAN_ID, 300_000)).isEqualTo("000");
+		assertThat(balance(ACTIVE_NO)).isEqualTo(5_300_000);
+	}
+
+	@Test
+	@DisplayName("입금도 0원 · 음수 · 거래번호 형식 오류는 HTTP 400, X-API-Key가 없으면 401이고 저장하지 않는다")
+	void 입금_잘못된_요청() throws Exception {
+		assertBadRequest(DEPOSIT, body(TRAN_ID, "0", "바로바로 테스트이", "T7"));
+		assertBadRequest(DEPOSIT, body(TRAN_ID, "-1", "바로바로 테스트이", "T7"));
+		assertBadRequest(DEPOSIT, body("SEED9010000000000001", "1000", "바로바로 테스트이", "T7"));
+
+		mvc.perform(post("/accounts/{no}/transactions?command=deposit", ACTIVE_NO).contentType(MediaType.APPLICATION_JSON)
+				.content(body(TRAN_ID, "1000", "바로바로 테스트이", "T7"))).andExpect(status().isUnauthorized());
+		assertThat(transactions.count()).isZero();
+		assertThat(balance(ACTIVE_NO)).isEqualTo(SEED_BALANCE);
+	}
+
+	@Test
+	@DisplayName("입금 로그에도 거래번호 · 결과 코드 · 금액만 있고 계좌번호 · 예금주 · 적요는 없다")
+	void 입금_로그에_개인정보가_없다(CapturedOutput output) throws Exception {
+		code(DEPOSIT, ACTIVE_NO, TRAN_ID, 300_000);
+		code(DEPOSIT, SUSPENDED_NO, OTHER_TRAN_ID, 300_000);
+
+		assertThat(output).contains("입금: bankTranId=" + TRAN_ID + " bankRspCode=000 amount=300000", "bankRspCode=423");
+		assertThat(output).doesNotContain(ACTIVE_NO, SUSPENDED_NO, "테스트", "바로바로");
+	}
+
 	// 거절은 HTTP 200 + 코드로 답하고, 결과만 저장하며 돈 · 원장은 그대로다
 	private void assertRejected(String accountNo, long amount, String expected) throws Exception {
+		assertRejected(WITHDRAWAL, accountNo, amount, expected);
+	}
+
+	private void assertRejected(String command, String accountNo, long amount, String expected) throws Exception {
 		List<Long> before = jdbc.queryForList("select blnc from tb_bacnt_m order by sn", Long.class);
 
-		assertThat(code(accountNo, TRAN_ID, amount)).isEqualTo(expected);
+		assertThat(code(command, accountNo, TRAN_ID, amount)).isEqualTo(expected);
 
 		assertSaved(TRAN_ID, BankTransactionStatus.FAILED, expected);
 		assertThat(jdbc.queryForList("select blnc from tb_bacnt_m order by sn", Long.class)).isEqualTo(before);
@@ -331,7 +527,11 @@ class BankTransactionControllerTests {
 	}
 
 	private void assertBadRequest(String body) throws Exception {
-		perform(ACTIVE_NO, body).andExpect(status().isBadRequest()).andExpect(content().string(""));
+		assertBadRequest(WITHDRAWAL, body);
+	}
+
+	private void assertBadRequest(String command, String body) throws Exception {
+		perform(command, ACTIVE_NO, body).andExpect(status().isBadRequest()).andExpect(content().string(""));
 		assertThat(transactions.count()).isZero();
 		assertThat(balance(ACTIVE_NO)).isEqualTo(SEED_BALANCE);
 	}
@@ -343,8 +543,12 @@ class BankTransactionControllerTests {
 		});
 	}
 
-	// 다른 스레드가 work까지 하고 트랜잭션을 연 채로 있는 동안 출금을 보낸다. 1초쯤 기다렸다 답해야 한다
+	// 다른 스레드가 work까지 하고 트랜잭션을 연 채로 있는 동안 거래를 보낸다. 1초쯤 기다렸다 답해야 한다
 	private String codeWhileOpen(Consumer<TransactionStatus> work, String accountNo, String bankTranId) throws Exception {
+		return codeWhileOpen(work, WITHDRAWAL, accountNo, bankTranId);
+	}
+
+	private String codeWhileOpen(Consumer<TransactionStatus> work, String command, String accountNo, String bankTranId) throws Exception {
 		CountDownLatch ready = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
 		String code;
@@ -360,7 +564,7 @@ class BankTransactionControllerTests {
 					first.get(0, TimeUnit.SECONDS);
 				}
 				long started = System.nanoTime();
-				code = code(accountNo, bankTranId, 300_000);
+				code = code(command, accountNo, bankTranId, 300_000);
 				assertThat((System.nanoTime() - started) / 1_000_000).isBetween(500L, 3_000L);
 			} finally {
 				release.countDown();
@@ -377,15 +581,19 @@ class BankTransactionControllerTests {
 
 	// 모두 준비된 뒤 한꺼번에 보낸다
 	private List<String> concurrently(int count, IntFunction<String> bankTranId, long amount) throws Exception {
+		return concurrently(count, i -> () -> code(ACTIVE_NO, bankTranId.apply(i), amount));
+	}
+
+	private List<String> concurrently(int count, IntFunction<Callable<String>> request) throws Exception {
 		CountDownLatch start = new CountDownLatch(1);
 		List<Future<String>> futures = new ArrayList<>();
 		List<String> codes = new ArrayList<>();
 		try (ExecutorService pool = Executors.newFixedThreadPool(count)) {
 			for (int i = 0; i < count; i++) {
-				String id = bankTranId.apply(i);
+				Callable<String> call = request.apply(i);
 				futures.add(pool.submit(() -> {
 					await(start);
-					return code(ACTIVE_NO, id, amount);
+					return call.call();
 				}));
 			}
 			start.countDown();
@@ -398,17 +606,25 @@ class BankTransactionControllerTests {
 
 	// 업무 결과는 코드가 무엇이든 HTTP 200이다
 	private String code(String accountNo, String bankTranId, long amount) throws Exception {
-		String response = withdraw(accountNo, bankTranId, amount).andExpect(status().isOk())
+		return code(WITHDRAWAL, accountNo, bankTranId, amount);
+	}
+
+	private String code(String command, String accountNo, String bankTranId, long amount) throws Exception {
+		return code(command, accountNo, body(bankTranId, String.valueOf(amount), "바로바로 테스트이", "T7"));
+	}
+
+	private String code(String command, String accountNo, String body) throws Exception {
+		String response = perform(command, accountNo, body).andExpect(status().isOk())
 				.andReturn().getResponse().getContentAsString();
 		return response.replaceAll(".*\"bankRspCode\":\"(\\d{3})\".*", "$1");
 	}
 
 	private ResultActions withdraw(String accountNo, String bankTranId, long amount) throws Exception {
-		return perform(accountNo, body(bankTranId, String.valueOf(amount), "바로바로 테스트이", "T7"));
+		return perform(WITHDRAWAL, accountNo, body(bankTranId, String.valueOf(amount), "바로바로 테스트이", "T7"));
 	}
 
-	private ResultActions perform(String accountNo, String body) throws Exception {
-		return mvc.perform(post("/accounts/{no}/transactions?command=withdrawal", accountNo).header("X-API-Key", KEY)
+	private ResultActions perform(String command, String accountNo, String body) throws Exception {
+		return mvc.perform(post("/accounts/{no}/transactions?command={command}", accountNo, command).header("X-API-Key", KEY)
 				.contentType(MediaType.APPLICATION_JSON).content(body));
 	}
 
