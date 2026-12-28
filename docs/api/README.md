@@ -19,6 +19,7 @@ OpenAPI를 API 계약으로 사용한다. 호출 방향, 필요한 요청·응�
 | `GET /accounts/{no}` | 계좌번호로 예금주와 상태를 조회한다 |
 | `GET /clients/{id}/accounts` | 은행 고객 ID로 그 고객의 계좌 목록을 조회한다 |
 | `GET /accounts/{no}/balance` | 계좌번호로 잔액을 조회한다 |
+| `GET /accounts/{no}/transactions?from=&to=&cursor=` | 계좌번호로 거래내역을 최근 것부터 25건씩 조회한다 |
 
 `GET /accounts/901-000-000001` → 200
 
@@ -38,6 +39,14 @@ OpenAPI를 API 계약으로 사용한다. 호출 방향, 필요한 요청·응�
 {"accountNo": "901-000-000001", "balance": 1000, "availableBalance": 1000}
 ```
 
+`GET /accounts/901-000-000001/transactions?from=2026-01-01&to=2026-01-31` → 200. `from` · `to`는 한국 날짜(`yyyy-MM-dd`)고 둘 다 포함한다
+
+```json
+{"items": [{"bankTranId": "T000000001U000000001", "amount": -3000, "balanceAfter": 1000, "printContent": "테스트", "createdAt": "2026-01-02T03:04:05Z"}], "nextCursor": 7}
+```
+
+- 거래내역의 `amount`는 들어온 돈이면 양수, 나간 돈이면 음수다. 시드가 넣은 시작 잔액 줄은 나오지 않는다.
+- 다음 쪽은 `nextCursor` 값을 `cursor`로 보내 이어 본다. `nextCursor`가 `null`이면 마지막 쪽이다. 기간이나 `cursor`가 잘못되면 본문 없는 400이다.
 - `status`는 `ACTIVE`(정상) · `SUSPENDED`(정지) · `CLOSED`(해지)다. 정지 · 해지 계좌도 200으로 조회된다.
 - **404**: 없는 계좌번호와 은행 내부 계정 번호는 똑같이 본문 없는 404다. 내부 계정이 있는지 드러내지 않는다. 404 본문 모양은 아직 정하지 않았다(결정 필요).
 
