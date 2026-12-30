@@ -1,0 +1,3 @@
+# 테스트 도중 점검이 끼어들지 않게 끈다. config 폴더라 main의 application.yaml을 가리지 않고 이 값만 덮는다
+bank:
+  ledger-check-cron: "-"
